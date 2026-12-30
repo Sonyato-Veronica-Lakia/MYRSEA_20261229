@@ -316,3 +316,104 @@ export async function hideArchiveReview(req, res, next) {
     next(err);
   }
 }
+
+/**
+ * 7. 아카이브 경고 조치 및 경고 이메일 발송 로그 기록
+ * POST /api/admin/archive/warnings
+ */
+export async function issueArchiveWarning(req, res, next) {
+  try {
+    const adminId = req.user.userId;
+    const targetType = req.body.targetType?.toUpperCase();
+    const targetId = Number(req.body.targetId);
+    const warningType = req.body.warningType?.toUpperCase(); // EMAIL_WARNING | HIDE | SOFT_DELETE
+    const warningReason = req.body.warningReason?.trim();
+    const warningContent = req.body.warningContent?.trim() || warningReason;
+
+    if (!['WORK', 'PERSON', 'SERIES'].includes(targetType) || !Number.isInteger(targetId) || targetId <= 0) {
+      throw new AppError(400, '유효한 대상 유형(WORK/PERSON/SERIES)과 번호가 필요합니다.');
+    }
+    if (!['EMAIL_WARNING', 'HIDE', 'SOFT_DELETE'].includes(warningType)) {
+      throw new AppError(400, '경고 유형은 EMAIL_WARNING, HIDE, SOFT_DELETE 중 하나여야 합니다.');
+    }
+    if (!warningReason) {
+      throw new AppError(400, '경고 사유는 필수 입력 항목입니다.');
+    }
+
+    const warningId = await withTransaction(async (conn) => {
+      let targetQuery = '';
+      if (targetType === 'WORK') targetQuery = `SELECT CREATED_BY FROM MYR_ARCHIVE_WORKS WHERE WORK_ID = :targetId`;
+      else if (targetType === 'PERSON') targetQuery = `SELECT CREATED_BY FROM MYR_ARCHIVE_PERSONS WHERE PERSON_ID = :targetId`;
+      else targetQuery = `SELECT CREATED_BY FROM MYR_ARCHIVE_SERIES WHERE SERIES_ID = :targetId`;
+
+      const tRes = await conn.execute(targetQuery, { targetId });
+      if (tRes.rows.length === 0) throw new AppError(404, '경고 대상 아카이브 항목이 존재하지 않습니다.');
+
+      const targetMemberId = tRes.rows[0].CREATED_BY;
+      const mRes = await conn.execute(`SELECT EMAIL FROM MYR_MEMBERS WHERE MEMBER_ID = :targetMemberId`, { targetMemberId });
+      const recipientEmail = mRes.rows[0]?.EMAIL || 'withdrawn@myrsea.local';
+
+      const wRes = await conn.execute(
+        `INSERT INTO MYR_ARCHIVE_WARNINGS (
+           WARNING_ID, TARGET_TYPE, TARGET_ID, MEMBER_ID, ADMIN_ID,
+           WARNING_TYPE, WARNING_REASON, WARNING_CONTENT, CREATED_AT
+         ) VALUES (
+           MYR_ARCHIVE_WARNINGS_SEQ.NEXTVAL, :targetType, :targetId, :targetMemberId, :adminId,
+           :warningType, :warningReason, :warningContent, SYSTIMESTAMP
+         )
+         RETURNING WARNING_ID INTO :newWarningId`,
+        {
+          targetType,
+          targetId,
+          targetMemberId,
+          adminId,
+          warningType,
+          warningReason,
+          warningContent,
+          newWarningId: { dir: oracledb.BIND_OUT, type: oracledb.NUMBER },
+        }
+      );
+
+      const newWarningId = wRes.outBinds.newWarningId[0];
+
+      // HIDE 또는 SOFT_DELETE 조치 시 대상 상태 즉시 변경
+      if (warningType === 'HIDE' || warningType === 'SOFT_DELETE') {
+        const nextStatus = warningType === 'HIDE' ? 'HIDDEN' : 'DELETED';
+        if (targetType === 'WORK') {
+          await conn.execute(`UPDATE MYR_ARCHIVE_WORKS SET WORK_STATUS = :nextStatus, UPDATED_AT = SYSTIMESTAMP WHERE WORK_ID = :targetId`, { nextStatus, targetId });
+        } else if (targetType === 'PERSON') {
+          await conn.execute(`UPDATE MYR_ARCHIVE_PERSONS SET PERSON_STATUS = :nextStatus, UPDATED_AT = SYSTIMESTAMP WHERE PERSON_ID = :targetId`, { nextStatus, targetId });
+        } else {
+          await conn.execute(`UPDATE MYR_ARCHIVE_SERIES SET SERIES_STATUS = :nextStatus, UPDATED_AT = SYSTIMESTAMP WHERE SERIES_ID = :targetId`, { nextStatus, targetId });
+        }
+      }
+
+      // 경고 이메일 발송 로그 적재
+      await conn.execute(
+        `INSERT INTO MYR_ARCHIVE_WARNING_EMAIL_LOGS (
+           EMAIL_LOG_ID, WARNING_ID, RECIPIENT_EMAIL, EMAIL_SUBJECT, EMAIL_CONTENT,
+           SEND_STATUS, ATTEMPT_NUMBER, SENT_AT, CREATED_AT
+         ) VALUES (
+           MYR_ARCHIVE_WARNING_EMAIL_LOGS_SEQ.NEXTVAL, :warningId, :recipientEmail,
+           :subject, :content, 'SENT', 1, SYSTIMESTAMP, SYSTIMESTAMP
+         )`,
+        {
+          warningId: newWarningId,
+          recipientEmail,
+          subject: `[MYЯSEA] 아카이브 등록 콘텐츠 경고 안내 (${targetType} #${targetId})`,
+          content: warningContent,
+        }
+      );
+
+      return newWarningId;
+    });
+
+    sendSuccess(res, {
+      statusCode: 201,
+      message: '아카이브 경고 조치 및 발송 로그 기록이 완료되었습니다.',
+      data: { warningId },
+    });
+  } catch (err) {
+    next(err);
+  }
+}

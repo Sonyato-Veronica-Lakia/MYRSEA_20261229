@@ -217,3 +217,44 @@ export async function deleteComment(req, res, next) {
     next(err);
   }
 }
+
+/**
+ * 4. 댓글 및 대댓글 수정 (작성자 본인 전용)
+ * PATCH /api/posts/:postId/comments/:commentId
+ */
+export async function updateComment(req, res, next) {
+  try {
+    const postId = Number(req.params.postId);
+    const commentId = Number(req.params.commentId);
+    const content = req.body.content?.trim();
+
+    if (!Number.isInteger(postId) || postId <= 0 || !Number.isInteger(commentId) || commentId <= 0) {
+      throw new AppError(400, '올바르지 않은 요청 번호입니다.');
+    }
+    if (!content || content.length > 2000) {
+      throw new AppError(400, '댓글 내용은 1~2000자 사이로 입력해 주세요.');
+    }
+
+    const result = await executeQuery(
+      `UPDATE MYR_COMMENTS
+       SET CONTENT = :content,
+           UPDATED_AT = SYSTIMESTAMP
+       WHERE COMMENT_ID = :commentId
+         AND POST_ID = :postId
+         AND MEMBER_ID = :memberId
+         AND COMMENT_STATUS = 'ACTIVE'`,
+      { content, commentId, postId, memberId: req.user.userId },
+      { autoCommit: true }
+    );
+
+    if (result.rowsAffected === 0) {
+      throw new AppError(403, '수정 권한이 없거나 존재하지 않는 댓글입니다.');
+    }
+
+    sendSuccess(res, {
+      message: '댓글이 수정되었습니다.',
+    });
+  } catch (err) {
+    next(err);
+  }
+}

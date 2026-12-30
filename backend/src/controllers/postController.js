@@ -195,53 +195,60 @@ export async function createPost(req, res, next) {
 }
 
 /**
- * 2. 게시물 목록 조회 (최신순 latest / 인기순 popular - 좋아요 수만 반영)
+ * 2. 게시물 목록 조회 (최신순 latest / 인기순 popular / 카테고리 필터 지원)
  * GET /api/posts
  */
 export async function getPosts(req, res, next) {
-    try {
-        const sort = req.query.sort === 'popular' ? 'popular' : 'latest';
-        const currentUserId = req.user?.userId || null;
+  try {
+    const sort = req.query.sort === 'popular' ? 'popular' : 'latest';
+    const categoryId = req.query.categoryId ? Number(req.query.categoryId) : null;
+    const currentUserId = req.user?.userId || null;
 
-        const orderByClause =
-            sort === 'popular'
-                ? 'p.LIKE_COUNT DESC, p.CREATED_AT DESC'
-                : 'p.CREATED_AT DESC';
+    const orderByClause =
+      sort === 'popular'
+        ? 'p.LIKE_COUNT DESC, p.CREATED_AT DESC'
+        : 'p.CREATED_AT DESC';
 
-        const binds = {};
-        let blockFilterSql = '';
-        if (currentUserId) {
-            binds.currentUserId = currentUserId;
-            blockFilterSql = `
-        AND NOT EXISTS (
-          SELECT 1 FROM MYR_BLOCKS b
-          WHERE (b.BLOCKER_ID = :currentUserId AND b.BLOCKED_ID = p.MEMBER_ID)
-             OR (b.BLOCKER_ID = p.MEMBER_ID AND b.BLOCKED_ID = :currentUserId)
-        )
-      `;
-        }
+    const conditions = [`p.POST_STATUS = 'ACTIVE'`];
+    const binds = {};
 
-        const result = await executeQuery(
-            `SELECT
+    if (categoryId && Number.isInteger(categoryId) && categoryId > 0) {
+      conditions.push(`EXISTS (
+        SELECT 1 FROM MYR_POST_CATEGORIES pc
+        WHERE pc.POST_ID = p.POST_ID AND pc.CATEGORY_ID = :categoryId
+      )`);
+      binds.categoryId = categoryId;
+    }
+
+    if (currentUserId) {
+      binds.currentUserId = currentUserId;
+      conditions.push(`NOT EXISTS (
+        SELECT 1 FROM MYR_BLOCKS b
+        WHERE (b.BLOCKER_ID = :currentUserId AND b.BLOCKED_ID = p.MEMBER_ID)
+           OR (b.BLOCKER_ID = p.MEMBER_ID AND b.BLOCKED_ID = :currentUserId)
+      )`);
+    }
+
+    const result = await executeQuery(
+      `SELECT
          p.POST_ID, p.MEMBER_ID, m.LOGIN_ID, m.USERNAME, m.PROFILE_IMAGE,
          p.POST_TYPE, p.TITLE, p.CONTENT, p.LINK_URL, p.LINK_TITLE,
          p.VIEW_COUNT, p.LIKE_COUNT, p.COMMENT_COUNT, p.CREATED_AT,
          (SELECT IMAGE_URL FROM MYR_POST_IMAGES pi WHERE pi.POST_ID = p.POST_ID AND pi.DISPLAY_ORDER = 1) AS THUMBNAIL_URL
        FROM MYR_POSTS p
        JOIN MYR_MEMBERS m ON p.MEMBER_ID = m.MEMBER_ID
-       WHERE p.POST_STATUS = 'ACTIVE'
-         ${blockFilterSql}
+       WHERE ${conditions.join(' AND ')}
        ORDER BY ${orderByClause}`,
-            binds
-        );
+      binds
+    );
 
-        sendSuccess(res, {
-            message: '게시물 목록 조회 성공',
-            data: toJson(result.rows),
-        });
-    } catch (err) {
-        next(err);
-    }
+    sendSuccess(res, {
+      message: '게시물 목록 조회 성공',
+      data: toJson(result.rows),
+    });
+  } catch (err) {
+    next(err);
+  }
 }
 
 /**
@@ -427,6 +434,259 @@ export async function deletePost(req, res, next) {
       message: '게시물이 삭제되었습니다.',
     });
   } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * 5. 통합 검색 (게시물 + 태그 + 회원)
+ * GET /api/posts/search?q=검색어
+ */
+export async function searchAll(req, res, next) {
+  try {
+    const rawKeyword = req.query.q?.trim();
+    if (!rawKeyword) {
+      return sendSuccess(res, {
+        message: '검색어를 입력해 주세요.',
+        data: { posts: [], tags: [], members: [] },
+      });
+    }
+
+    const kw = `%${rawKeyword.toLowerCase()}%`;
+    const tagKw = `%${rawKeyword.replace(/^#/, '').toLowerCase()}%`;
+
+    const [postsRes, tagsRes, membersRes] = await Promise.all([
+      executeQuery(
+        `SELECT p.POST_ID, p.POST_TYPE, p.TITLE, p.CONTENT, p.LIKE_COUNT, p.COMMENT_COUNT, p.CREATED_AT,
+                m.LOGIN_ID, m.USERNAME
+         FROM MYR_POSTS p
+         JOIN MYR_MEMBERS m ON p.MEMBER_ID = m.MEMBER_ID
+         WHERE p.POST_STATUS = 'ACTIVE'
+           AND (LOWER(p.TITLE) LIKE :kw OR DBMS_LOB.INSTR(LOWER(p.CONTENT), :plainKw) > 0)
+         ORDER BY p.CREATED_AT DESC`,
+        { kw, plainKw: rawKeyword.toLowerCase() }
+      ),
+      executeQuery(
+        `SELECT t.TAG_ID, t.TAG_NAME,
+                (SELECT COUNT(*) FROM MYR_POST_TAGS pt
+                 JOIN MYR_POSTS p ON pt.POST_ID = p.POST_ID
+                 WHERE pt.TAG_ID = t.TAG_ID AND p.POST_STATUS = 'ACTIVE') AS POST_COUNT
+         FROM MYR_TAGS t
+         WHERE t.IS_ACTIVE = 'Y' AND t.NORMALIZED_NAME LIKE :tagKw
+         ORDER BY POST_COUNT DESC`,
+        { tagKw }
+      ),
+      executeQuery(
+        `SELECT MEMBER_ID, LOGIN_ID, USERNAME, BIO
+         FROM MYR_MEMBERS
+         WHERE MEMBER_STATUS = 'ACTIVE'
+           AND (LOWER(LOGIN_ID) LIKE :kw OR LOWER(USERNAME) LIKE :kw)
+         ORDER BY CREATED_AT DESC`,
+        { kw }
+      ),
+    ]);
+
+    sendSuccess(res, {
+      message: '통합 검색 성공',
+      data: {
+        posts: toJson(postsRes.rows),
+        tags: toJson(tagsRes.rows),
+        members: toJson(membersRes.rows),
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * 6. 게시물 수정 (ORA-00932 해결 + 기존 이미지 선택 삭제 및 새 이미지 추가 첨부 지원)
+ * PATCH /api/posts/:postId
+ */
+export async function updatePost(req, res, next) {
+  const uploadedFiles = req.files || [];
+  try {
+    const postId = Number(req.params.postId);
+    const memberId = req.user.userId;
+
+    if (!Number.isInteger(postId) || postId <= 0) {
+      throw new AppError(400, '올바르지 않은 게시물 번호입니다.');
+    }
+
+    const title = req.body.title !== undefined ? (req.body.title?.trim() || null) : undefined;
+    const content = req.body.content !== undefined ? (req.body.content?.trim() || null) : undefined;
+    const linkUrl = req.body.linkUrl !== undefined ? (req.body.linkUrl?.trim() || null) : undefined;
+    const linkTitle = req.body.linkTitle !== undefined ? (req.body.linkTitle?.trim() || null) : undefined;
+
+    // 유지할 기존 이미지 ID 목록 (전달된 경우에만 이미지 정리 수행)
+    const hasKeepImageIds = req.body.keepImageIds !== undefined;
+    const keepImageIds = hasKeepImageIds
+      ? new Set(parseArrayField(req.body.keepImageIds).map(Number).filter(Boolean))
+      : null;
+
+    const filesToDelete = await withTransaction(async (conn) => {
+      const checkRes = await conn.execute(
+        `SELECT MEMBER_ID, POST_TYPE, POST_STATUS FROM MYR_POSTS WHERE POST_ID = :postId`,
+        { postId }
+      );
+      if (checkRes.rows.length === 0 || checkRes.rows[0].POST_STATUS !== 'ACTIVE') {
+        throw new AppError(404, '존재하지 않거나 삭제된 게시물입니다.');
+      }
+
+      const post = checkRes.rows[0];
+      if (post.MEMBER_ID !== memberId) {
+        throw new AppError(403, '본인이 작성한 게시물만 수정할 수 있습니다.');
+      }
+
+      if (post.POST_TYPE === 'TEXT' && content !== undefined && !content) {
+        throw new AppError(400, 'TEXT 게시물은 본문 내용이 필수입니다.');
+      }
+      if (post.POST_TYPE === 'LINK' && linkUrl !== undefined && !linkUrl) {
+        throw new AppError(400, 'LINK 게시물은 링크 URL이 필수입니다.');
+      }
+
+      // 1) 기존 이미지 조회 및 삭제 대상 선별
+      const existingImgsRes = await conn.execute(
+        `SELECT IMAGE_ID, STORED_FILENAME, DISPLAY_ORDER
+         FROM MYR_POST_IMAGES
+         WHERE POST_ID = :postId
+         ORDER BY DISPLAY_ORDER ASC`,
+        { postId }
+      );
+
+      const deleteTargets = [];
+      let remainingCount = existingImgsRes.rows.length;
+
+      if (hasKeepImageIds) {
+        const toRemove = existingImgsRes.rows.filter((img) => !keepImageIds.has(img.IMAGE_ID));
+        remainingCount = existingImgsRes.rows.length - toRemove.length;
+
+        for (const img of toRemove) {
+          const fullPath = path.resolve('uploads', 'posts', img.STORED_FILENAME);
+          const logRes = await conn.execute(
+            `INSERT INTO MYR_FILE_DELETE_LOGS (
+               DELETE_LOG_ID, IMAGE_ID, POST_ID, FILE_PATH, DELETE_STATUS,
+               ATTEMPT_COUNT, CREATED_AT, UPDATED_AT
+             ) VALUES (
+               MYR_FILE_DELETE_LOGS_SEQ.NEXTVAL, :imageId, :postId, :filePath, 'PENDING',
+               0, SYSTIMESTAMP, SYSTIMESTAMP
+             )
+             RETURNING DELETE_LOG_ID INTO :logId`,
+            {
+              imageId: img.IMAGE_ID,
+              postId,
+              filePath: fullPath,
+              logId: { dir: oracledb.BIND_OUT, type: oracledb.NUMBER },
+            }
+          );
+          deleteTargets.push({ deleteLogId: logRes.outBinds.logId[0], fullPath });
+          await conn.execute(`DELETE FROM MYR_POST_IMAGES WHERE IMAGE_ID = :imageId`, { imageId: img.IMAGE_ID });
+        }
+      }
+
+      // 2) 총 이미지 개수(남은 이미지 + 새 이미지) 검증
+      const totalImageCount = remainingCount + uploadedFiles.length;
+      if (totalImageCount > 5) {
+        throw new AppError(400, `게시물당 이미지는 최대 5장까지 첨부할 수 있습니다. (현재 ${totalImageCount}장)`);
+      }
+      if (post.POST_TYPE === 'IMAGE' && totalImageCount === 0) {
+        throw new AppError(400, 'IMAGE 게시물은 최소 1장 이상의 이미지가 필요합니다.');
+      }
+
+      // 3) 남은 기존 이미지 DISPLAY_ORDER 재정렬 후 새 이미지 추가 INSERT
+      const keptRows = await conn.execute(
+        `SELECT IMAGE_ID FROM MYR_POST_IMAGES WHERE POST_ID = :postId ORDER BY DISPLAY_ORDER ASC`,
+        { postId }
+      );
+      for (let i = 0; i < keptRows.rows.length; i += 1) {
+        await conn.execute(
+          `UPDATE MYR_POST_IMAGES SET DISPLAY_ORDER = :ord WHERE IMAGE_ID = :imageId`,
+          { ord: i + 1, imageId: keptRows.rows[i].IMAGE_ID }
+        );
+      }
+
+      let nextOrder = keptRows.rows.length + 1;
+      for (const file of uploadedFiles) {
+        const ext = path.extname(file.originalname).replace('.', '').toUpperCase();
+        const imageUrl = `/uploads/posts/${file.filename}`;
+        await conn.execute(
+          `INSERT INTO MYR_POST_IMAGES (
+             IMAGE_ID, POST_ID, IMAGE_URL, ORIGINAL_FILENAME, STORED_FILENAME,
+             FILE_EXTENSION, FILE_SIZE, DISPLAY_ORDER, CREATED_AT
+           ) VALUES (
+             MYR_POST_IMAGES_SEQ.NEXTVAL, :postId, :imageUrl, :origName, :storedName,
+             :ext, :fileSize, :displayOrder, SYSTIMESTAMP
+           )`,
+          {
+            postId,
+            imageUrl,
+            origName: file.originalname.slice(0, 255),
+            storedName: file.filename,
+            ext,
+            fileSize: file.size,
+            displayOrder: nextOrder,
+          }
+        );
+        nextOrder += 1;
+      }
+
+      // 4) 동적 SET 절로 CLOB 타입 충돌(ORA-00932) 없이 본문/제목/링크 업데이트
+      const setClauses = ['UPDATED_AT = SYSTIMESTAMP'];
+      const binds = { postId };
+
+      if (title !== undefined) {
+        setClauses.push('TITLE = :title');
+        binds.title = title;
+      }
+      if (content !== undefined) {
+        setClauses.push('CONTENT = :content');
+        binds.content = content;
+      }
+      if (linkUrl !== undefined) {
+        setClauses.push('LINK_URL = :linkUrl');
+        binds.linkUrl = linkUrl;
+      }
+      if (linkTitle !== undefined) {
+        setClauses.push('LINK_TITLE = :linkTitle');
+        binds.linkTitle = linkTitle;
+      }
+
+      await conn.execute(
+        `UPDATE MYR_POSTS SET ${setClauses.join(', ')} WHERE POST_ID = :postId`,
+        binds
+      );
+
+      return deleteTargets;
+    });
+
+    // 5) DB 커밋 후 삭제된 기존 이미지 물리 파일 삭제 및 로그 갱신
+    for (const target of filesToDelete) {
+      try {
+        if (fs.existsSync(target.fullPath)) fs.unlinkSync(target.fullPath);
+        await executeQuery(
+          `UPDATE MYR_FILE_DELETE_LOGS
+           SET DELETE_STATUS = 'SUCCESS', ATTEMPT_COUNT = ATTEMPT_COUNT + 1, DELETED_AT = SYSTIMESTAMP, UPDATED_AT = SYSTIMESTAMP
+           WHERE DELETE_LOG_ID = :deleteLogId`,
+          { deleteLogId: target.deleteLogId },
+          { autoCommit: true }
+        );
+      } catch (fileErr) {
+        await executeQuery(
+          `UPDATE MYR_FILE_DELETE_LOGS
+           SET DELETE_STATUS = 'FAILED', ATTEMPT_COUNT = ATTEMPT_COUNT + 1, ERROR_MESSAGE = :errMsg, UPDATED_AT = SYSTIMESTAMP
+           WHERE DELETE_LOG_ID = :deleteLogId`,
+          { deleteLogId: target.deleteLogId, errMsg: String(fileErr.message).slice(0, 2000) },
+          { autoCommit: true }
+        );
+      }
+    }
+
+    sendSuccess(res, {
+      message: '게시물이 수정되었습니다.',
+      data: { postId },
+    });
+  } catch (err) {
+    removeUploadedFiles(uploadedFiles);
     next(err);
   }
 }

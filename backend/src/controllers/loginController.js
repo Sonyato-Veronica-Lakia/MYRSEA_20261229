@@ -218,3 +218,60 @@ export async function logout(req, res, next) {
     next(err);
   }
 }
+
+/**
+ * 8. 비로그인 비밀번호 재설정 (PASSWORD_RESET 이메일 인증 완료 후)
+ * POST /api/auth/password-reset
+ */
+export async function resetPassword(req, res, next) {
+  try {
+    const email = req.body.email?.trim().toLowerCase();
+    const newPassword = req.body.newPassword;
+
+    if (!email || !newPassword || newPassword.length < 8) {
+      throw new AppError(400, '이메일과 8자 이상의 새 비밀번호를 입력해 주세요.');
+    }
+
+    const verifCheck = await executeQuery(
+      `SELECT VERIFICATION_ID
+       FROM MYR_EMAIL_VERIFICATIONS
+       WHERE LOWER(TRIM(EMAIL)) = :email
+         AND VERIFICATION_TYPE = 'PASSWORD_RESET'
+         AND IS_VERIFIED = 'Y'
+         AND VERIFIED_AT >= SYSTIMESTAMP - INTERVAL '30' MINUTE`,
+      { email }
+    );
+
+    if (verifCheck.rows.length === 0) {
+      throw new AppError(400, '비밀번호 재설정용 이메일 인증을 먼저 완료해 주세요.');
+    }
+
+    const memberRes = await executeQuery(
+      `SELECT MEMBER_ID, MEMBER_STATUS FROM MYR_MEMBERS WHERE LOWER(TRIM(EMAIL)) = :email`,
+      { email }
+    );
+    if (memberRes.rows.length === 0 || memberRes.rows[0].MEMBER_STATUS === 'WITHDRAWN') {
+      throw new AppError(404, '가입된 활성 회원 정보를 찾을 수 없습니다.');
+    }
+
+    const memberId = memberRes.rows[0].MEMBER_ID;
+    const newHash = await bcrypt.hash(newPassword, 10);
+
+    await withTransaction(async (conn) => {
+      await conn.execute(
+        `UPDATE MYR_MEMBERS SET PASSWORD_HASH = :newHash, UPDATED_AT = SYSTIMESTAMP WHERE MEMBER_ID = :memberId`,
+        { newHash, memberId }
+      );
+      await conn.execute(
+        `UPDATE MYR_LOGIN_SESSIONS SET REVOKED_AT = SYSTIMESTAMP WHERE MEMBER_ID = :memberId AND REVOKED_AT IS NULL`,
+        { memberId }
+      );
+    });
+
+    sendSuccess(res, {
+      message: '비밀번호가 성공적으로 재설정되었습니다. 새 비밀번호로 로그인해 주세요.',
+    });
+  } catch (err) {
+    next(err);
+  }
+}

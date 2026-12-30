@@ -16,3 +16,6 @@ export const createAdminSanction = (payload) =>
 
 export const releaseAdminSanction = (sanctionId, payload) =>
   axiosInstance.patch(`/admin/sanctions/${sanctionId}/release`, payload);
+
+export const issueArchiveWarning = (payload) =>
+  axiosInstance.post('/admin/archive/warnings', payload);

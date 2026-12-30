@@ -2,8 +2,13 @@
 
 import axiosInstance from './axiosInstance.js';
 
-export const fetchPosts = (sort = 'latest') =>
-  axiosInstance.get('/posts', { params: { sort } });
+export const fetchPosts = (params = {}) => {
+  const queryParams = typeof params === 'string' ? { sort: params } : params;
+  return axiosInstance.get('/posts', { params: queryParams });
+};
+
+export const searchAll = (q) =>
+  axiosInstance.get('/posts/search', { params: { q } });
 
 export const fetchPostDetail = (postId) =>
   axiosInstance.get(`/posts/${postId}`);
@@ -33,3 +38,11 @@ export const createComment = (postId, payload) =>
 
 export const deleteComment = (postId, commentId) =>
   axiosInstance.delete(`/posts/${postId}/comments/${commentId}`);
+
+export const updatePost = (postId, formData) =>
+  axiosInstance.patch(`/posts/${postId}`, formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  });
+
+export const updateComment = (postId, commentId, payload) =>
+  axiosInstance.patch(`/posts/${postId}/comments/${commentId}`, payload);

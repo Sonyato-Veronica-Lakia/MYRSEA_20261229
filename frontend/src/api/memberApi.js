@@ -1,5 +1,3 @@
-//회원 프로필 조회, 팔로우 토글, 차단 토글 API를 호출합니다.
-
 import axiosInstance from './axiosInstance.js';
 
 export const fetchMemberProfile = (loginId) =>
@@ -10,3 +8,15 @@ export const toggleFollowMember = (loginId) =>
 
 export const toggleBlockMember = (loginId) =>
   axiosInstance.post(`/members/${loginId}/block`);
+
+export const fetchMySettings = () =>
+  axiosInstance.get('/members/me/settings');
+
+export const updateMyProfile = (payload) =>
+  axiosInstance.patch('/members/me/profile', payload);
+
+export const changeMyPassword = (payload) =>
+  axiosInstance.patch('/members/me/password', payload);
+
+export const withdrawMyAccount = (password) =>
+  axiosInstance.delete('/members/me', { data: { password } });

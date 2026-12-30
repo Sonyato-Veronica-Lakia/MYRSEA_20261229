@@ -1,6 +1,5 @@
 //신고 승인/반려(대상 숨김 포함) + 회원 제재 부여/해제를 한 화면에서 테스트하는 관리자 대시보드 최소 UI
 
-
 import { useEffect, useState } from 'react';
 import {
   fetchAdminReports,
@@ -8,6 +7,7 @@ import {
   fetchAdminSanctions,
   createAdminSanction,
   releaseAdminSanction,
+  issueArchiveWarning,
 } from '../../api/adminApi.js';
 
 function AdminDashboardPage() {
@@ -18,6 +18,12 @@ function AdminDashboardPage() {
   const [memberId, setMemberId] = useState('');
   const [sanctionType, setSanctionType] = useState('SUSPEND_3D');
   const [sanctionReason, setSanctionReason] = useState('');
+
+  // 아카이브 경고 폼 상태
+  const [warnTargetType, setWarnTargetType] = useState('WORK');
+  const [warnTargetId, setWarnTargetId] = useState('');
+  const [warningType, setWarningType] = useState('EMAIL_WARNING');
+  const [warningReason, setWarningReason] = useState('');
 
   const [statusMessage, setStatusMessage] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
@@ -87,9 +93,28 @@ function AdminDashboardPage() {
     }
   };
 
+  const handleIssueArchiveWarning = async (e) => {
+    e.preventDefault();
+    setErrorMessage('');
+    setStatusMessage('');
+    try {
+      const res = await issueArchiveWarning({
+        targetType: warnTargetType,
+        targetId: Number(warnTargetId),
+        warningType,
+        warningReason,
+      });
+      setStatusMessage(`${res.data.message} (경고번호: ${res.data.data.warningId})`);
+      setWarnTargetId('');
+      setWarningReason('');
+    } catch (err) {
+      setErrorMessage(err.response?.data?.message || '아카이브 경고 발송 실패');
+    }
+  };
+
   return (
     <div>
-      <h2>[ADMIN] 관리자 기능 통합 테스트 (신고 처리 & 회원 제재)</h2>
+      <h2>[ADMIN] 관리자 기능 통합 테스트 (신고 · 제재 · 아카이브 경고)</h2>
 
       {statusMessage && <p><strong>[안내]</strong> {statusMessage}</p>}
       {errorMessage && <p><strong>[오류]</strong> {errorMessage}</p>}
@@ -165,6 +190,37 @@ function AdminDashboardPage() {
             ))}
           </ul>
         )}
+      </div>
+
+      <hr />
+
+      <div>
+        <h3>3. 아카이브 부적절 콘텐츠 경고 조치</h3>
+        <form onSubmit={handleIssueArchiveWarning}>
+          <div>
+            <label>대상 유형: </label>
+            <select value={warnTargetType} onChange={(e) => setWarnTargetType(e.target.value)}>
+              <option value="WORK">WORK (작품)</option>
+              <option value="PERSON">PERSON (인물)</option>
+              <option value="SERIES">SERIES (시리즈)</option>
+            </select>{' '}
+            <label>대상 ID: </label>
+            <input type="number" min="1" value={warnTargetId} onChange={(e) => setWarnTargetId(e.target.value)} required />
+          </div>
+          <div>
+            <label>조치 유형: </label>
+            <select value={warningType} onChange={(e) => setWarningType(e.target.value)}>
+              <option value="EMAIL_WARNING">EMAIL_WARNING (이메일 경고만 발송)</option>
+              <option value="HIDE">HIDE (경고 + 숨김 처리)</option>
+              <option value="SOFT_DELETE">SOFT_DELETE (경고 + 논리 삭제)</option>
+            </select>
+          </div>
+          <div>
+            <label>경고 사유 (필수): </label>
+            <input type="text" size="40" value={warningReason} onChange={(e) => setWarningReason(e.target.value)} required />
+          </div>
+          <button type="submit">경고 조치 실행</button>
+        </form>
       </div>
     </div>
   );

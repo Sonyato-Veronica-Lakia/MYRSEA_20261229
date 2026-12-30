@@ -405,3 +405,36 @@ export async function reviewByAdmin(req, res, next) {
     next(err);
   }
 }
+
+/**
+ * 5. 대상별(WORK / PERSON / SERIES) 변경 이력 타임라인 조회
+ * GET /api/archive/history/:targetType/:targetId
+ */
+export async function getEditHistory(req, res, next) {
+  try {
+    const targetType = req.params.targetType?.toUpperCase();
+    const targetId = Number(req.params.targetId);
+
+    if (!VALID_TARGETS.has(targetType) || !Number.isInteger(targetId) || targetId <= 0) {
+      throw new AppError(400, '올바르지 않은 이력 조회 대상입니다.');
+    }
+
+    const result = await executeQuery(
+      `SELECT h.HISTORY_ID, h.TARGET_TYPE, h.TARGET_ID, h.EDIT_REQUEST_ID,
+              h.CHANGED_BY, m.LOGIN_ID AS CHANGER_LOGIN_ID, m.USERNAME AS CHANGER_USERNAME,
+              h.CHANGE_TYPE, h.BEFORE_DATA, h.AFTER_DATA, h.CHANGE_REASON, h.CHANGED_AT
+       FROM MYR_ARCHIVE_EDIT_HISTORY h
+       JOIN MYR_MEMBERS m ON h.CHANGED_BY = m.MEMBER_ID
+       WHERE h.TARGET_TYPE = :targetType AND h.TARGET_ID = :targetId
+       ORDER BY h.CHANGED_AT DESC`,
+      { targetType, targetId }
+    );
+
+    sendSuccess(res, {
+      message: '변경 이력 조회 성공',
+      data: toJson(result.rows),
+    });
+  } catch (err) {
+    next(err);
+  }
+}

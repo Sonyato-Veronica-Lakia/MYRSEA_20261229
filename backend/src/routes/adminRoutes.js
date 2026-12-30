@@ -6,6 +6,7 @@ import {
   createSanction,
   releaseSanction,
   hideArchiveReview,
+  issueArchiveWarning,
 } from '../controllers/adminController.js';
 import { requireAuth, requireAdmin } from '../middlewares/authMiddleware.js';
 import { sendSuccess } from '../utils/response.js';
@@ -30,5 +31,6 @@ router.patch('/sanctions/:sanctionId/release', releaseSanction);
 
 // 아카이브 부적절 평가 숨김
 router.patch('/archive/reviews/:reviewId/hide', hideArchiveReview);
+router.post('/archive/warnings', issueArchiveWarning);
 
 export default router;

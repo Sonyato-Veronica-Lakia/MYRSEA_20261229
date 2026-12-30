@@ -11,6 +11,7 @@ import {
   login,
   getMe,
   logout,
+  resetPassword,
 } from '../controllers/loginController.js';
 import { requireAuth } from '../middlewares/authMiddleware.js';
 import { sendSuccess } from '../utils/response.js';
@@ -28,5 +29,6 @@ router.post('/signup', signup);
 router.post('/login', login);
 router.get('/me', requireAuth, getMe);
 router.post('/logout', requireAuth, logout);
+router.post('/password-reset', resetPassword);
 
 export default router;

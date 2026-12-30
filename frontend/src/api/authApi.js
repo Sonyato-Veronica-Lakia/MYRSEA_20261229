@@ -17,3 +17,6 @@ export const loginUser = (payload) => axiosInstance.post('/auth/login', payload)
 export const fetchMe = () => axiosInstance.get('/auth/me');
 
 export const logoutUser = (refreshToken) => axiosInstance.post('/auth/logout', { refreshToken });
+
+export const resetPassword = (payload) => axiosInstance.post('/auth/password-reset', payload);
+

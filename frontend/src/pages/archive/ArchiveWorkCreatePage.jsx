@@ -2,10 +2,14 @@
 //전용 상세 입력 필드(에피소드 수, 권수, 상영시간, 방송채널, 플랫폼/개발사 등)가 나타나며
 //5개 유형별 상세 테이블 1:1 저장을 테스트합니다.
 
+//<textarea> 대신 ArchiveRichEditor를 연결해 
+//자유로운 서식과 그림, 링크가 포함된 HTML이 workDescription(CLOB)에 저장되도록 합니다.
+
 
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { createArchiveWork, fetchArchiveGenres } from '../../api/archiveApi.js';
+import ArchiveRichEditor from '../../components/ArchiveRichEditor.jsx';
 
 function ArchiveWorkCreatePage() {
   const navigate = useNavigate();
@@ -18,7 +22,6 @@ function ArchiveWorkCreatePage() {
   const [productionCompany, setProductionCompany] = useState('');
   const [workDescription, setWorkDescription] = useState('');
 
-  // 유형별 상세 필드 상태
   const [typeDetails, setTypeDetails] = useState({});
   const [genres, setGenres] = useState([]);
   const [selectedGenres, setSelectedGenres] = useState([]);
@@ -68,7 +71,7 @@ function ArchiveWorkCreatePage() {
 
   return (
     <div>
-      <h2>[MYЯSEA] 새 아카이브 작품 등록 (기능 테스트용 최소 UI)</h2>
+      <h2>[MYЯSEA] 새 아카이브 작품 등록 (리치 에디터 적용)</h2>
 
       {errorMessage && <p><strong>[오류]</strong> {errorMessage}</p>}
 
@@ -104,10 +107,10 @@ function ArchiveWorkCreatePage() {
           <label>제작사 (공통 상세 - 선택): </label>
           <input type="text" value={productionCompany} onChange={(e) => setProductionCompany(e.target.value)} />
         </div>
+
         <div>
-          <label>작품 설명 (선택): </label>
-          <br />
-          <textarea rows="4" cols="50" value={workDescription} onChange={(e) => setWorkDescription(e.target.value)} />
+          <label>작품 본문 설명 (글꼴 크기, 굵기, 줄바꿈, 중간 그림, 링크 자유 삽입): </label>
+          <ArchiveRichEditor onChange={(html) => setWorkDescription(html)} />
         </div>
 
         <hr />

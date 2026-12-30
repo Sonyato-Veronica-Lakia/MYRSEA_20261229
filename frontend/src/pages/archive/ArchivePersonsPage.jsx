@@ -1,7 +1,9 @@
 // 인물 등록 및 목록 조회 테스트 화면입니다.
 
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { fetchArchivePersons, createArchivePerson } from '../../api/archiveApi.js';
+import ArchiveRichEditor from '../../components/ArchiveRichEditor.jsx';
 
 function ArchivePersonsPage() {
   const [persons, setPersons] = useState([]);
@@ -50,7 +52,7 @@ function ArchivePersonsPage() {
 
   return (
     <div>
-      <h2>[MYЯSEA] 아카이브 인물 등록 및 목록 (최소 UI)</h2>
+      <h2>[MYЯSEA] 아카이브 인물 등록 및 목록 (리치 에디터 적용)</h2>
 
       {statusMessage && <p><strong>[안내]</strong> {statusMessage}</p>}
       {errorMessage && <p><strong>[오류]</strong> {errorMessage}</p>}
@@ -60,7 +62,10 @@ function ArchivePersonsPage() {
         <div><label>원어 이름 (선택): </label><input type="text" value={personNameOriginal} onChange={(e) => setPersonNameOriginal(e.target.value)} /></div>
         <div><label>국적 (선택): </label><input type="text" value={nationality} onChange={(e) => setNationality(e.target.value)} /></div>
         <div><label>생년월일 (선택): </label><input type="date" value={birthDate} onChange={(e) => setBirthDate(e.target.value)} /></div>
-        <div><label>소개 (선택): </label><input type="text" size="40" value={personDescription} onChange={(e) => setPersonDescription(e.target.value)} /></div>
+        <div>
+          <label>인물 상세 소개 (서식/그림/링크 자유 삽입): </label>
+          <ArchiveRichEditor onChange={(html) => setPersonDescription(html)} />
+        </div>
         <button type="submit">인물 등록</button>
       </form>
 
@@ -73,7 +78,11 @@ function ArchivePersonsPage() {
         <ul>
           {persons.map((p) => (
             <li key={p.PERSON_ID}>
-              #{p.PERSON_ID} <strong>{p.PERSON_NAME}</strong> {p.PERSON_NAME_ORIGINAL && `(${p.PERSON_NAME_ORIGINAL})`} | 국적: {p.NATIONALITY || '-'}
+              #{p.PERSON_ID}{' '}
+              <Link to={`/archive/persons/${p.PERSON_ID}`}>
+                <strong>{p.PERSON_NAME}</strong>
+              </Link>{' '}
+              {p.PERSON_NAME_ORIGINAL && `(${p.PERSON_NAME_ORIGINAL})`} | 국적: {p.NATIONALITY || '-'}
             </li>
           ))}
         </ul>

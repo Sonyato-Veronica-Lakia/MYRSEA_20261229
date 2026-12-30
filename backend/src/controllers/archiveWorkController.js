@@ -464,3 +464,260 @@ export async function upsertArchiveReview(req, res, next) {
     next(err);
   }
 }
+
+/**
+ * 6. 아카이브 작품 논리 삭제 (최초 등록자 또는 관리자 전용)
+ * DELETE /api/archive/works/:workId
+ */
+export async function deleteArchiveWork(req, res, next) {
+  try {
+    const workId = Number(req.params.workId);
+    if (!Number.isInteger(workId) || workId <= 0) {
+      throw new AppError(400, '올바르지 않은 작품 번호입니다.');
+    }
+
+    await withTransaction(async (conn) => {
+      const checkRes = await conn.execute(
+        `SELECT CREATED_BY, WORK_STATUS FROM MYR_ARCHIVE_WORKS WHERE WORK_ID = :workId`,
+        { workId }
+      );
+      if (checkRes.rows.length === 0 || checkRes.rows[0].WORK_STATUS === 'DELETED') {
+        throw new AppError(404, '이미 삭제되었거나 존재하지 않는 작품입니다.');
+      }
+
+      if (checkRes.rows[0].CREATED_BY !== req.user.userId && req.user.role !== 'ADMIN') {
+        throw new AppError(403, '작품을 삭제할 권한이 없습니다.');
+      }
+
+      await conn.execute(
+        `UPDATE MYR_ARCHIVE_WORKS
+         SET WORK_STATUS = 'DELETED', DELETED_AT = SYSTIMESTAMP, UPDATED_AT = SYSTIMESTAMP
+         WHERE WORK_ID = :workId`,
+        { workId }
+      );
+    });
+
+    sendSuccess(res, {
+      message: '아카이브 작품이 삭제(논리 삭제)되었습니다.',
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * 7. 아카이브 작품 직접 수정 (공통 정보 + 유형별 전용 상세 + 변경 이력 자동 기록)
+ * PATCH /api/archive/works/:workId
+ */
+export async function updateArchiveWork(req, res, next) {
+  try {
+    const workId = Number(req.params.workId);
+    if (!Number.isInteger(workId) || workId <= 0) {
+      throw new AppError(400, '올바르지 않은 작품 번호입니다.');
+    }
+
+    const workTitle = req.body.workTitle?.trim();
+    const workTitleOriginal = req.body.workTitleOriginal?.trim() || null;
+    const workTitleEn = req.body.workTitleEn?.trim() || null;
+    const workDescription = req.body.workDescription ?? null;
+    const country = req.body.country?.trim() || null;
+    const productionCompany = req.body.productionCompany?.trim() || null;
+    const typeDetails = req.body.typeDetails || {};
+    const changeReason = req.body.changeReason?.trim() || '작성자/관리자 직접 수정';
+
+    if (!workTitle) {
+      throw new AppError(400, '작품 제목은 필수 입력 항목입니다.');
+    }
+
+    await withTransaction(async (conn) => {
+      const checkRes = await conn.execute(
+        `SELECT WORK_TITLE, WORK_TITLE_ORIGINAL, WORK_TITLE_EN, WORK_TYPE, COUNTRY, WORK_STATUS, CREATED_BY
+         FROM MYR_ARCHIVE_WORKS
+         WHERE WORK_ID = :workId`,
+        { workId }
+      );
+
+      if (checkRes.rows.length === 0 || checkRes.rows[0].WORK_STATUS === 'DELETED') {
+        throw new AppError(404, '존재하지 않거나 삭제된 작품입니다.');
+      }
+
+      const current = checkRes.rows[0];
+      if (current.CREATED_BY !== req.user.userId && req.user.role !== 'ADMIN') {
+        throw new AppError(403, '최초 등록자 또는 관리자만 작품을 직접 수정할 수 있습니다.');
+      }
+
+      const workType = current.WORK_TYPE;
+      const beforeSnapshot = JSON.stringify({
+        workTitle: current.WORK_TITLE,
+        workTitleOriginal: current.WORK_TITLE_ORIGINAL,
+        workTitleEn: current.WORK_TITLE_EN,
+        country: current.COUNTRY,
+      });
+
+      const afterSnapshot = JSON.stringify({
+        workTitle,
+        workTitleOriginal,
+        workTitleEn,
+        country,
+        productionCompany,
+        typeDetails,
+      });
+
+      // 1) 마스터 작품 UPDATE
+      await conn.execute(
+        `UPDATE MYR_ARCHIVE_WORKS
+         SET WORK_TITLE = :workTitle,
+             WORK_TITLE_ORIGINAL = :workTitleOriginal,
+             WORK_TITLE_EN = :workTitleEn,
+             WORK_DESCRIPTION = :workDescription,
+             COUNTRY = :country,
+             UPDATED_AT = SYSTIMESTAMP
+         WHERE WORK_ID = :workId`,
+        {
+          workTitle,
+          workTitleOriginal,
+          workTitleEn,
+          workDescription,
+          country,
+          workId,
+        }
+      );
+
+      // 2) 공통 상세(제작사) UPSERT
+      const detailCheck = await conn.execute(
+        `SELECT DETAIL_ID FROM MYR_ARCHIVE_WORK_DETAILS WHERE WORK_ID = :workId`,
+        { workId }
+      );
+      if (detailCheck.rows.length > 0) {
+        await conn.execute(
+          `UPDATE MYR_ARCHIVE_WORK_DETAILS
+           SET PRODUCTION_COMPANY = :productionCompany, UPDATED_AT = SYSTIMESTAMP
+           WHERE WORK_ID = :workId`,
+          { productionCompany, workId }
+        );
+      } else if (productionCompany) {
+        await conn.execute(
+          `INSERT INTO MYR_ARCHIVE_WORK_DETAILS (
+             DETAIL_ID, WORK_ID, PRODUCTION_COMPANY, CREATED_AT, UPDATED_AT
+           ) VALUES (
+             MYR_ARCHIVE_WORK_DETAILS_SEQ.NEXTVAL, :workId, :productionCompany, SYSTIMESTAMP, SYSTIMESTAMP
+           )`,
+          { workId, productionCompany }
+        );
+      }
+
+      // 3) 유형별 전용 상세 테이블 UPDATE
+      if (workType === 'ANIMATION') {
+        await conn.execute(
+          `UPDATE MYR_ARCHIVE_ANIMATION_DETAILS
+           SET BROADCAST_START_DATE = TO_DATE(:startDate, 'YYYY-MM-DD'),
+               BROADCAST_END_DATE = TO_DATE(:endDate, 'YYYY-MM-DD'),
+               SEASON_NUMBER = :seasonNumber,
+               EPISODE_COUNT = :episodeCount,
+               UPDATED_AT = SYSTIMESTAMP
+           WHERE WORK_ID = :workId`,
+          {
+            startDate: typeDetails.broadcastStartDate || null,
+            endDate: typeDetails.broadcastEndDate || null,
+            seasonNumber: typeDetails.seasonNumber ? Number(typeDetails.seasonNumber) : null,
+            episodeCount: typeDetails.episodeCount ? Number(typeDetails.episodeCount) : null,
+            workId,
+          }
+        );
+      } else if (workType === 'COMIC') {
+        await conn.execute(
+          `UPDATE MYR_ARCHIVE_COMIC_DETAILS
+           SET PUBLISHER = :publisher,
+               SERIALIZATION_START_DATE = TO_DATE(:startDate, 'YYYY-MM-DD'),
+               SERIALIZATION_END_DATE = TO_DATE(:endDate, 'YYYY-MM-DD'),
+               VOLUME_COUNT = :volumeCount,
+               CHAPTER_COUNT = :chapterCount,
+               UPDATED_AT = SYSTIMESTAMP
+           WHERE WORK_ID = :workId`,
+          {
+            publisher: typeDetails.publisher?.trim() || null,
+            startDate: typeDetails.serializationStartDate || null,
+            endDate: typeDetails.serializationEndDate || null,
+            volumeCount: typeDetails.volumeCount ? Number(typeDetails.volumeCount) : null,
+            chapterCount: typeDetails.chapterCount ? Number(typeDetails.chapterCount) : null,
+            workId,
+          }
+        );
+      } else if (workType === 'MOVIE') {
+        await conn.execute(
+          `UPDATE MYR_ARCHIVE_MOVIE_DETAILS
+           SET RELEASE_DATE = TO_DATE(:releaseDate, 'YYYY-MM-DD'),
+               RUNNING_TIME = :runningTime,
+               DISTRIBUTOR = :distributor,
+               UPDATED_AT = SYSTIMESTAMP
+           WHERE WORK_ID = :workId`,
+          {
+            releaseDate: typeDetails.releaseDate || null,
+            runningTime: typeDetails.runningTime ? Number(typeDetails.runningTime) : null,
+            distributor: typeDetails.distributor?.trim() || null,
+            workId,
+          }
+        );
+      } else if (workType === 'DRAMA') {
+        await conn.execute(
+          `UPDATE MYR_ARCHIVE_DRAMA_DETAILS
+           SET BROADCAST_START_DATE = TO_DATE(:startDate, 'YYYY-MM-DD'),
+               BROADCAST_END_DATE = TO_DATE(:endDate, 'YYYY-MM-DD'),
+               EPISODE_COUNT = :episodeCount,
+               BROADCAST_CHANNEL = :broadcastChannel,
+               UPDATED_AT = SYSTIMESTAMP
+           WHERE WORK_ID = :workId`,
+          {
+            startDate: typeDetails.broadcastStartDate || null,
+            endDate: typeDetails.broadcastEndDate || null,
+            episodeCount: typeDetails.episodeCount ? Number(typeDetails.episodeCount) : null,
+            broadcastChannel: typeDetails.broadcastChannel?.trim() || null,
+            workId,
+          }
+        );
+      } else if (workType === 'GAME') {
+        await conn.execute(
+          `UPDATE MYR_ARCHIVE_GAME_DETAILS
+           SET DEVELOPER = :developer,
+               PUBLISHER = :publisher,
+               GAME_RELEASE_DATE = TO_DATE(:gameReleaseDate, 'YYYY-MM-DD'),
+               PLATFORM = :platform,
+               UPDATED_AT = SYSTIMESTAMP
+           WHERE WORK_ID = :workId`,
+          {
+            developer: typeDetails.developer?.trim() || null,
+            publisher: typeDetails.publisher?.trim() || null,
+            gameReleaseDate: typeDetails.gameReleaseDate || null,
+            platform: typeDetails.platform?.trim() || null,
+            workId,
+          }
+        );
+      }
+
+      // 4) 변경 이력 영구 기록
+      await conn.execute(
+        `INSERT INTO MYR_ARCHIVE_EDIT_HISTORY (
+           HISTORY_ID, TARGET_TYPE, TARGET_ID, CHANGED_BY, CHANGE_TYPE,
+           BEFORE_DATA, AFTER_DATA, CHANGE_REASON, CHANGED_AT
+         ) VALUES (
+           MYR_ARCHIVE_EDIT_HISTORY_SEQ.NEXTVAL, 'WORK', :workId, :changedBy, 'UPDATE',
+           :beforeData, :afterData, :changeReason, SYSTIMESTAMP
+         )`,
+        {
+          workId,
+          changedBy: req.user.userId,
+          beforeData: beforeSnapshot,
+          afterData: afterSnapshot,
+          changeReason,
+        }
+      );
+    });
+
+    sendSuccess(res, {
+      message: '아카이브 작품이 수정되었습니다.',
+      data: { workId },
+    });
+  } catch (err) {
+    next(err);
+  }
+}

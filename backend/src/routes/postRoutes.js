@@ -4,11 +4,14 @@ import {
   getPosts,
   getPostDetail,
   deletePost,
+  updatePost,
+  searchAll,
 } from '../controllers/postController.js';
 import {
   getCommentsByPost,
   createComment,
   deleteComment,
+  updateComment,
 } from '../controllers/commentController.js';
 import {
   togglePostLike,
@@ -25,6 +28,7 @@ const router = Router();
 router.get('/status', (req, res) => {
   sendSuccess(res, { message: 'Post router ready' });
 });
+router.get('/search', optionalAuth, searchAll);
 router.get('/saved/me', requireAuth, getMySavedPosts);
 
 // 2) 게시물 CRUD
@@ -32,6 +36,8 @@ router.get('/', optionalAuth, getPosts);
 router.post('/', requireAuth, uploadPostImages, createPost);
 router.get('/:postId', optionalAuth, getPostDetail);
 router.delete('/:postId', requireAuth, deletePost);
+router.patch('/:postId', requireAuth, uploadPostImages, updatePost);
+router.patch('/:postId/comments/:commentId', requireAuth, updateComment);
 
 // 3) 좋아요 및 저장 토글
 router.post('/:postId/like', requireAuth, togglePostLike);
